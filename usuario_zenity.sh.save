@@ -1,0 +1,110 @@
+#!/bin/bash
+# --- 1. Captura de clave administrativa mediante Zenity ---
+PASS_SUDO=$(zenity --password --title="Autenticación" --text="Ingrese clave de administrador para continuar:")
+
+# Si el usuario cancela o deja vacío, el script se cierra
+if [ -z "$PASS_SUDO" ]; then
+    zenity --error --text="Contraseña obligatoria. Saliendo..."
+    exit 1
+fi
+
+# Prueba de validación: intentamos un comando simple con esa clave
+echo "$PASS_SUDO" | sudo -S ls /root &>/dev/null
+if [ $? -ne 0 ]; then
+    zenity --error --text="Contraseña incorrecta. Inténtelo de nuevo."
+    exit 1
+fi
+# --- Funciones de Gestión ---
+
+crear_usuario(){
+    usuario=$(zenity --entry --title="Nuevo Usuario" --text="Ingrese el nombre del usuario:")
+    [ -z "$usuario" ] && return
+
+    # Verificar si el usuario ya existe
+    if id "$usuario" &>/dev/null; then
+        zenity --warning --text="El usuario '$usuario' ya existe en el sistema."
+    else
+        password=$(zenity --password --title="Contraseña para $usuario")
+        sudo useradd -m "$usuario" -s /bin/bash
+        echo "$usuario:$password" | sudo chpasswd
+        zenity --info --text="Usuario '$usuario' creado y configurado con éxito."
+    fi
+}
+
+borrar_un_usuario(){
+    # Listamos solo usuarios reales (UID >= 1000)
+    usuario=$(awk -F: '$3 >= 1000 && $1 != "nobody" {print $1}' /etc/passwd | \
+              zenity --list --title="Eliminar Usuario" --column="Usuarios del Sistema" --text="Seleccione una cuenta:")
+    
+    if [ -n "$usuario" ]; then
+        zenity --question --text="¿Seguro que desea eliminar a '$usuario'?\nSe borrará su carpeta /home y sus archivos." && {
+            sudo userdel -r "$usuario"
+            zenity --info --text="Usuario '$usuario' eliminado permanentemente."
+        }
+    fi
+}
+
+gestionar_samba(){
+    directorio=$(zenity --file-selection --directory --title="Seleccione carpeta para Samba")
+    [ -z "$directorio" ] && return
+    
+    nombre_recurso=$(zenity --entry --title="Configurar Samba" --text="Nombre del recurso compartido:")
+    [ -z "$nombre_recurso" ] && return
+
+    # Añadimos la configuración al final de smb.conf de forma segura
+    cat <<EOF | sudo tee -a /etc/samba/smb.conf
+
+[$nombre_recurso]
+   path = $directorio
+   browseable = yes
+   read only = no
+   guest ok = no
+   create mask = 0775
+   directory mask = 0775
+EOF
+
+    sudo systemctl restart smbd
+    zenity --info --text="Carpeta compartida con éxito.\nRecurso: \\\\$(hostname)\$nombre_recurso"}
+
+# --- Menú Principal con Iconos y Diseño ---
+while true; do
+    opcion=$(zenity --list \
+        --title="Panel de Administración Linux" \
+        --width=450 --height=500 \
+        --column="ID" --column="Acción" \
+        "1" "👤 Crear nuevo usuario" \
+        "2" "🗑️ Borrar usuario existente" \
+        "3" "👥 Crear nuevo grupo" \
+        "4" "🔗 Asignar usuario a grupo" \
+        "5" "📁 Crear carpeta con permisos" \
+        "6" "📶 Compartir carpeta en RED (Samba)" \
+        "7" "❌ Salir" \
+        --hide-column=1)
+
+    case "$opcion" in
+        "1") crear_usuario ;;
+        "2") borrar_un_usuario ;;
+        "3") 
+            grupo=$(zenity --entry --text="Nombre del nuevo grupo:")
+            [ -n "$grupo" ] && sudo groupadd "$grupo" && zenity --info --text="Grupo '$grupo' creado."
+            ;;
+        "4")
+            user=$(zenity --entry --text="Nombre del usuario:")
+            grp=$(zenity --entry --text="Nombre del grupo destino:")
+            if [ -n "$user" ] && [ -n "$grp" ]; then
+                sudo usermod -aG "$grp" "$user" && zenity --info --text="Usuario $user añadido a $grp."
+            fi
+            ;;
+        "5")
+            ruta=$(zenity --file-selection --directory --title="Donde crear la carpeta")
+            nombre=$(zenity --entry --text="Nombre de la nueva carpeta:")
+            if [ -n "$ruta" ] && [ -n "$nombre" ]; then
+                sudo mkdir -p "$ruta/$nombre"
+                sudo chmod 775 "$ruta/$nombre"
+                zenity --info --text="Carpeta creada en: $ruta/$nombre\nPermisos: 775"
+            fi
+            ;;
+        "6") gestionar_samba ;;
+        "7"|"") break ;;
+    esac
+done
